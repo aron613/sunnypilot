@@ -17,6 +17,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.stock_cruise_resume import stock_cruise_should_stop
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
@@ -127,7 +128,12 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
-    self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    if self.CP.openpilotLongitudinalControl:
+      self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
+    else:
+      # stock cruise: shouldStop only gates the standstill resume request, see stock_cruise_resume.py
+      lead = sm['radarState'].leadOne
+      self.output_should_stop = stock_cruise_should_stop(v_ego, output_should_stop_mpc, cruise_should_stop, lead.present, lead.vLead)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
