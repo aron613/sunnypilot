@@ -14,7 +14,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode 
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import OffsetType as SpeedLimitOffsetType
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.sunnypilot.widgets import get_highlighted_description
-from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, option_item_sp, simple_button_item_sp, LineSeparatorSP
+from openpilot.system.ui.sunnypilot.widgets.list_view import multiple_button_item_sp, option_item_sp, simple_button_item_sp, toggle_item_sp, LineSeparatorSP
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.network import NavButton
 from openpilot.system.ui.widgets.scroller_tici import Scroller
@@ -86,13 +86,23 @@ class SpeedLimitSettingsLayout(Widget):
       label_callback=self._get_offset_label,
     )
 
+    self._auto_raise = toggle_item_sp(
+      title=lambda: tr("Raise Set Speed Automatically"),
+      description=lambda: tr("Raises the set speed to a higher speed limit plus your offset without asking. Lower limits and " +
+                             "increases of more than 15 mph (25 km/h) still ask for confirmation. Needs the Assist mode."),
+      param="SpeedLimitAutoRaise",
+      enabled=lambda: ui_state.params.get("SpeedLimitMode", return_default=True) == int(SpeedLimitMode.assist),
+    )
+
     items = [
       self._speed_limit_mode,
       LineSeparatorSP(40),
       self._source_button,
       LineSeparatorSP(40),
       self._speed_limit_offset_type,
-      self._speed_limit_value_offset
+      self._speed_limit_value_offset,
+      LineSeparatorSP(40),
+      self._auto_raise,
     ]
     return items
 
@@ -142,8 +152,12 @@ class SpeedLimitSettingsLayout(Widget):
       if not sla_available and speed_limit_mode_param == int(SpeedLimitMode.assist):
         ui_state.params.put("SpeedLimitMode", int(SpeedLimitMode.warning))
 
+      # openpilot longitudinal with PCM cruise confirms through the car's max set speed instead
+      self._auto_raise.set_visible(sla_available and not (has_long and ui_state.CP.pcmCruise))
+
     else:
       sla_available = False
+      self._auto_raise.set_visible(False)
 
     if not sla_available:
       self._speed_limit_mode.action_item.set_enabled_buttons({

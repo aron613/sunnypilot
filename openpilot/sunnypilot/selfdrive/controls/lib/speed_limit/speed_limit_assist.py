@@ -15,7 +15,8 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
-from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD
+from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD, \
+  AUTO_RAISE_MAX_INCREASE
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import compare_cluster_target, set_speed_limit_assist_availability
 
@@ -45,6 +46,9 @@ CRUISE_BUTTONS_PLUS = (ButtonType.accelCruise, ButtonType.resumeCruise)
 CRUISE_BUTTONS_MINUS = (ButtonType.decelCruise, ButtonType.setCruise)
 CRUISE_BUTTON_CONFIRM_HOLD = 0.5  # secs.
 
+AUTO_RAISE_MANUAL_GUARD_PERIOD = 5.  # secs. After the driver engages or picks a set speed, ask instead of raising it.
+SPEED_LIMIT_CHANGED_TOLERANCE = 0.1  # m/s. Car and map can report the same sign with slightly different values.
+
 
 class SpeedLimitAssist:
   _speed_limit_final_last: float
@@ -63,6 +67,8 @@ class SpeedLimitAssist:
     self.is_metric = self.params.get_bool("IsMetric")
     set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
     self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
+    self.auto_raise = self.params.get_bool("SpeedLimitAutoRaise")
+    self.manual_set_speed_timer = 0
     self.long_enabled = False
     self.long_enabled_prev = False
     self.is_enabled = False
@@ -81,6 +87,7 @@ class SpeedLimitAssist:
     self._has_speed_limit = False
     self._speed_limit = 0.
     self._speed_limit_final_last = 0.
+    self._speed_limit_final_last_prev = 0.
     self.speed_limit_prev = 0.
     self.speed_limit_final_last_conv = 0
     self.prev_speed_limit_final_last_conv = 0
@@ -107,6 +114,11 @@ class SpeedLimitAssist:
   @property
   def speed_limit_changed(self) -> bool:
     return self._has_speed_limit and bool(self._speed_limit != self.speed_limit_prev)
+
+  @property
+  def new_speed_limit(self) -> bool:
+    """A different limit than the last known one. A limit that disappears, or comes back the same, is not new."""
+    return self._has_speed_limit and abs(self._speed_limit_final_last - self._speed_limit_final_last_prev) > SPEED_LIMIT_CHANGED_TOLERANCE
 
   @property
   def v_cruise_cluster_changed(self) -> bool:
@@ -145,6 +157,7 @@ class SpeedLimitAssist:
       self.is_metric = self.params.get_bool("IsMetric")
       set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
       self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
+      self.auto_raise = self.params.get_bool("SpeedLimitAutoRaise")
 
   def update_buttons(self, release_toggle: int) -> None:
     released = self._release_toggle_prev ^ release_toggle
@@ -304,14 +317,62 @@ class SpeedLimitAssist:
 
     return enabled, active
 
+  def _update_manual_set_speed_timer(self) -> None:
+    self.manual_set_speed_timer = max(0, self.manual_set_speed_timer - 1)
+
+    engaged = self.long_enabled and not self.long_enabled_prev
+    # our own raise lands exactly on the target, anything else came from the driver
+    manual_change = self.v_cruise_cluster_changed and not (self.state in ACTIVE_STATES and self.target_set_speed_confirmed)
+    if engaged or manual_change:
+      self.manual_set_speed_timer = int(AUTO_RAISE_MANUAL_GUARD_PERIOD / DT_MDL)
+
+  def _ask_driver(self) -> None:
+    self.state = SpeedLimitAssistState.preActive
+    self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
+
+    # a press from before the question, like the one that engaged cruise, is not an answer to it
+    if self.auto_raise:
+      self._plus_hold = 0.
+      self._minus_hold = 0.
+
+  def _update_auto_raise_new_limit(self) -> None:
+    increase = self.target_set_speed_conv - self.v_cruise_cluster_conv
+    raise_allowed = 0 < increase <= AUTO_RAISE_MAX_INCREASE[self.is_metric] and self.manual_set_speed_timer <= 0
+
+    if self.target_set_speed_confirmed or raise_allowed:
+      self.state = SpeedLimitAssistState.active
+    else:
+      self._ask_driver()
+
+  def _update_auto_raise_enabled_states(self) -> None:
+    """Auto raise: a higher limit is applied without confirmation, a lower one or a large increase always asks"""
+    if self.new_speed_limit:
+      self._update_auto_raise_new_limit()
+
+    # ACTIVE
+    elif self.state == SpeedLimitAssistState.active:
+      if self.v_cruise_cluster_changed and not self.target_set_speed_confirmed:
+        self.state = SpeedLimitAssistState.inactive
+
+    # PRE_ACTIVE, INACTIVE
+    elif self._update_non_pcm_long_confirmed_state():
+      self.state = SpeedLimitAssistState.active
+    elif self.state == SpeedLimitAssistState.preActive and self.pre_active_timer <= 0:
+      # Timeout - keep the driver's set speed
+      self.state = SpeedLimitAssistState.inactive
+
   def update_state_machine_non_pcm_long(self):
     self.long_engaged_timer = max(0, self.long_engaged_timer - 1)
     self.pre_active_timer = max(0, self.pre_active_timer - 1)
+    self._update_manual_set_speed_timer()
 
     # ACTIVE, ADAPTING, PENDING, PRE_ACTIVE, INACTIVE
     if self.state != SpeedLimitAssistState.disabled:
       if not self.long_enabled or not self.enabled:
         self.state = SpeedLimitAssistState.disabled
+
+      elif self.auto_raise:
+        self._update_auto_raise_enabled_states()
 
       else:
         # ACTIVE
@@ -350,8 +411,7 @@ class SpeedLimitAssist:
           if self._update_non_pcm_long_confirmed_state():
             self.state = SpeedLimitAssistState.active
           elif self._has_speed_limit:
-            self.state = SpeedLimitAssistState.preActive
-            self.pre_active_timer = int(PRE_ACTIVE_GUARD_PERIOD[self.pcm_op_long] / DT_MDL)
+            self._ask_driver()
           else:
             self.state = SpeedLimitAssistState.inactive
 
@@ -370,6 +430,10 @@ class SpeedLimitAssist:
     if self.is_active:
       if self._state_prev not in ACTIVE_STATES:
         self.update_active_event(events_sp)
+
+      elif self.auto_raise and not self.pcm_op_long:
+        if self.new_speed_limit:
+          self.update_active_event(events_sp)
 
       # only notify if we acquire a valid speed limit
       # do not check has_speed_limit here
@@ -403,6 +467,7 @@ class SpeedLimitAssist:
 
     # Update change tracking variables
     self.speed_limit_prev = self._speed_limit
+    self._speed_limit_final_last_prev = self._speed_limit_final_last
     self.v_cruise_cluster_prev = self.v_cruise_cluster
     self.long_enabled_prev = self.long_enabled
     self.prev_target_set_speed_conv = self.target_set_speed_conv

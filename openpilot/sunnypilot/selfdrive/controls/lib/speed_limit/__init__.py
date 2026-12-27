@@ -17,3 +17,9 @@ CONFIRM_SPEED_THRESHOLD = {
   True: 80,   # km/h
   False: 50,  # mph
 }
+
+# Largest set speed increase that auto raise applies without asking, in case a sign was misread
+AUTO_RAISE_MAX_INCREASE = {
+  True: 25,   # km/h
+  False: 15,  # mph
+}
