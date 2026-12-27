@@ -137,6 +137,7 @@ class TestSpeedLimitAutoRaise(OpenpilotTestCase):
     self.params.put("SpeedLimitMode", int(Mode.assist), block=True)
     self.params.put_bool("IsMetric", False, block=True)
     self.params.put_bool("SpeedLimitAutoRaise", True, block=True)
+    self.params.remove("SpeedLimitAutoLower")
 
   def _drive(self, set_speed: int, limit: int | None) -> Drive:
     drive = Drive(set_speed, limit)
@@ -358,6 +359,45 @@ class TestSpeedLimitAutoRaise(OpenpilotTestCase):
     drive.run(1)
     assert drive.sla.state == State.preActive
     drive.run(ASK_TIME + 1)
+    assert drive.set_speed == drive.stock_set_speed == 45
+
+  @parameterized.expand([
+    (45, 35, 25),
+    (75, 65, 50),  # exactly 15 mph
+  ])
+  def test_auto_lower(self, set_speed, limit, new_limit):
+    self.params.put_bool("SpeedLimitAutoLower", True, block=True)
+    drive = self._drive(set_speed, limit)
+    drive.limit = new_limit
+    drive.run(10)
+    assert not drive.asked()
+    assert drive.set_speed == drive.stock_set_speed == new_limit + OFFSET
+    assert len(drive.alerts) == 1
+
+  def test_auto_lower_large_decrease_asks(self):
+    self.params.put_bool("SpeedLimitAutoLower", True, block=True)
+    drive = self._drive(75, 65)
+    drive.limit = 49
+    drive.run(ASK_TIME + 1)
+    assert drive.asked()
+    assert drive.set_speed == drive.stock_set_speed == 75
+
+  def test_auto_lower_after_manual_change_asks(self):
+    self.params.put_bool("SpeedLimitAutoLower", True, block=True)
+    drive = self._drive(45, 35)
+    drive.press(ButtonType.accelCruise, times=3)
+    drive.limit = 25
+    drive.run(ASK_TIME + 1)
+    assert drive.asked()
+    assert drive.set_speed == drive.stock_set_speed == 48
+
+  def test_auto_lower_needs_auto_raise(self):
+    self.params.put_bool("SpeedLimitAutoRaise", False, block=True)
+    self.params.put_bool("SpeedLimitAutoLower", True, block=True)
+    drive = self._drive(45, 35)
+    drive.limit = 25
+    drive.run(ASK_TIME + 1)
+    assert drive.asked()
     assert drive.set_speed == drive.stock_set_speed == 45
 
   def test_metric_threshold(self):

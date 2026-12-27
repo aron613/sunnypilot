@@ -88,10 +88,19 @@ class SpeedLimitSettingsLayout(Widget):
 
     self._auto_raise = toggle_item_sp(
       title=lambda: tr("Raise Set Speed Automatically"),
-      description=lambda: tr("Raises the set speed to a higher speed limit plus your offset without asking. Lower limits and " +
-                             "increases of more than 15 mph (25 km/h) still ask for confirmation. Needs the Assist mode."),
+      description=lambda: tr("Raises the set speed to a higher speed limit plus your offset without asking. " +
+                             "Increases of more than 15 mph (25 km/h) still ask for confirmation. Needs the Assist mode."),
       param="SpeedLimitAutoRaise",
       enabled=lambda: ui_state.params.get("SpeedLimitMode", return_default=True) == int(SpeedLimitMode.assist),
+    )
+
+    self._auto_lower = toggle_item_sp(
+      title=lambda: tr("Lower Set Speed Automatically"),
+      description=lambda: tr("Lowers the set speed to a lower speed limit plus your offset without asking. When off, lower limits " +
+                             "always ask for confirmation. Decreases of more than 15 mph (25 km/h) ask either way."),
+      param="SpeedLimitAutoLower",
+      enabled=lambda: ui_state.params.get("SpeedLimitMode", return_default=True) == int(SpeedLimitMode.assist) and
+                      ui_state.params.get_bool("SpeedLimitAutoRaise"),
     )
 
     items = [
@@ -103,6 +112,7 @@ class SpeedLimitSettingsLayout(Widget):
       self._speed_limit_value_offset,
       LineSeparatorSP(40),
       self._auto_raise,
+      self._auto_lower,
     ]
     return items
 
@@ -153,11 +163,14 @@ class SpeedLimitSettingsLayout(Widget):
         ui_state.params.put("SpeedLimitMode", int(SpeedLimitMode.warning))
 
       # openpilot longitudinal with PCM cruise confirms through the car's max set speed instead
-      self._auto_raise.set_visible(sla_available and not (has_long and ui_state.CP.pcmCruise))
+      auto_adjust_available = sla_available and not (has_long and ui_state.CP.pcmCruise)
+      self._auto_raise.set_visible(auto_adjust_available)
+      self._auto_lower.set_visible(auto_adjust_available)
 
     else:
       sla_available = False
       self._auto_raise.set_visible(False)
+      self._auto_lower.set_visible(False)
 
     if not sla_available:
       self._speed_limit_mode.action_item.set_enabled_buttons({

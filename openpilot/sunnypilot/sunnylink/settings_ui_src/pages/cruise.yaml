@@ -200,8 +200,8 @@ sections:
     - key: SpeedLimitAutoRaise
       widget: toggle
       title: Raise Set Speed Automatically
-      description: Raises the set speed to a higher speed limit plus your offset without asking. Lower limits and increases of
-        more than 15 mph (25 km/h) still ask for confirmation. Needs the Assist mode.
+      description: Raises the set speed to a higher speed limit plus your offset without asking. Increases of more than 15 mph
+        (25 km/h) still ask for confirmation. Needs the Assist mode.
       visibility:
       - type: any
         conditions:
@@ -221,6 +221,31 @@ sections:
         key: SpeedLimitMode
         op: '>'
         value: 2
+    - key: SpeedLimitAutoLower
+      widget: toggle
+      title: Lower Set Speed Automatically
+      description: Lowers the set speed to a lower speed limit plus your offset without asking. When off, lower limits always ask
+        for confirmation. Decreases of more than 15 mph (25 km/h) ask either way.
+      visibility:
+      - type: any
+        conditions:
+        - type: capability
+          field: has_icbm
+          equals: true
+        - type: all
+          conditions:
+          - type: capability
+            field: has_longitudinal_control
+            equals: true
+          - type: capability
+            field: pcm_cruise
+            equals: false
+      enablement:
+      - type: param_compare
+        key: SpeedLimitMode
+        op: '>'
+        value: 2
+      - {type: param, key: SpeedLimitAutoRaise, equals: true}
 - id: smart_cruise
   title: Smart Cruise Control
   description: ''

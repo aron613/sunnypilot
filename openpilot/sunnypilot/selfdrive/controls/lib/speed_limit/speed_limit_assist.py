@@ -16,7 +16,7 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit import PCM_LONG_REQUIRED_MAX_SET_SPEED, CONFIRM_SPEED_THRESHOLD, \
-  AUTO_RAISE_MAX_INCREASE
+  AUTO_ADJUST_MAX_CHANGE
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.common import Mode
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.helpers import compare_cluster_target, set_speed_limit_assist_availability
 
@@ -46,7 +46,7 @@ CRUISE_BUTTONS_PLUS = (ButtonType.accelCruise, ButtonType.resumeCruise)
 CRUISE_BUTTONS_MINUS = (ButtonType.decelCruise, ButtonType.setCruise)
 CRUISE_BUTTON_CONFIRM_HOLD = 0.5  # secs.
 
-AUTO_RAISE_MANUAL_GUARD_PERIOD = 5.  # secs. After the driver engages or picks a set speed, ask instead of raising it.
+AUTO_RAISE_MANUAL_GUARD_PERIOD = 5.  # secs. After the driver engages or picks a set speed, ask instead of adjusting it.
 SPEED_LIMIT_CHANGED_TOLERANCE = 0.1  # m/s. Car and map can report the same sign with slightly different values.
 
 
@@ -68,6 +68,7 @@ class SpeedLimitAssist:
     set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
     self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
     self.auto_raise = self.params.get_bool("SpeedLimitAutoRaise")
+    self.auto_lower = self.params.get_bool("SpeedLimitAutoLower")  # only used together with auto raise
     self.manual_set_speed_timer = 0
     self.long_enabled = False
     self.long_enabled_prev = False
@@ -158,6 +159,7 @@ class SpeedLimitAssist:
       set_speed_limit_assist_availability(self.CP, self.CP_SP, self.params)
       self.enabled = self.params.get("SpeedLimitMode", return_default=True) == Mode.assist
       self.auto_raise = self.params.get_bool("SpeedLimitAutoRaise")
+      self.auto_lower = self.params.get_bool("SpeedLimitAutoLower")
 
   def update_buttons(self, release_toggle: int) -> None:
     released = self._release_toggle_prev ^ release_toggle
@@ -321,7 +323,7 @@ class SpeedLimitAssist:
     self.manual_set_speed_timer = max(0, self.manual_set_speed_timer - 1)
 
     engaged = self.long_enabled and not self.long_enabled_prev
-    # our own raise lands exactly on the target, anything else came from the driver
+    # our own adjustment lands exactly on the target, anything else came from the driver
     manual_change = self.v_cruise_cluster_changed and not (self.state in ACTIVE_STATES and self.target_set_speed_confirmed)
     if engaged or manual_change:
       self.manual_set_speed_timer = int(AUTO_RAISE_MANUAL_GUARD_PERIOD / DT_MDL)
@@ -336,16 +338,17 @@ class SpeedLimitAssist:
       self._minus_hold = 0.
 
   def _update_auto_raise_new_limit(self) -> None:
-    increase = self.target_set_speed_conv - self.v_cruise_cluster_conv
-    raise_allowed = 0 < increase <= AUTO_RAISE_MAX_INCREASE[self.is_metric] and self.manual_set_speed_timer <= 0
+    change = self.target_set_speed_conv - self.v_cruise_cluster_conv
+    auto_adjust = (change > 0 or self.auto_lower) and abs(change) <= AUTO_ADJUST_MAX_CHANGE[self.is_metric] and \
+                  self.manual_set_speed_timer <= 0
 
-    if self.target_set_speed_confirmed or raise_allowed:
+    if self.target_set_speed_confirmed or auto_adjust:
       self.state = SpeedLimitAssistState.active
     else:
       self._ask_driver()
 
   def _update_auto_raise_enabled_states(self) -> None:
-    """Auto raise: a higher limit is applied without confirmation, a lower one or a large increase always asks"""
+    """A higher limit is applied without confirmation, a lower one only with auto lower on. Large changes always ask."""
     if self.new_speed_limit:
       self._update_auto_raise_new_limit()
 
